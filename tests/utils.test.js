@@ -201,6 +201,69 @@ test('sanitizes filenames for Windows downloads', () => {
   assert.ok(U.sanitizeFilename('x'.repeat(200)).length <= 90);
 });
 
+// --- imported subtitle files -----------------------------------------------
+
+test('parses SRT files with BOM, CRLF, tags and multi-line cues', () => {
+  const srt =
+    '\uFEFF1\r\n00:00:01,000 --> 00:00:02,500\r\n你好，世界\r\n第二行\r\n\r\n' +
+    '2\r\n00:00:03,000 --> 00:00:04,000\r\n<i>带标签</i>的字幕\r\n';
+  const segments = U.parseSrt(srt);
+  assert.equal(segments.length, 2);
+  assert.deepEqual(segments[0], { from: 1, to: 2.5, content: '你好，世界\n第二行' });
+  assert.equal(segments[1].from, 3);
+  assert.equal(segments[1].content, '带标签的字幕');
+});
+
+test('parses cues without blank separators or hour fields', () => {
+  const compact =
+    '1\n00:01,000 --> 00:02,000\n第一句\n2\n00:02,000 --> 00:03,000\n第二句\n';
+  const segments = U.parseSrt(compact);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].content, '第一句');
+  assert.equal(segments[0].from, 1);
+  assert.equal(segments[1].content, '第二句');
+});
+
+test('parses WebVTT headers, identifiers and cue settings', () => {
+  const vtt =
+    'WEBVTT\n\nNOTE 这是注释\n\ncue-1\n00:00:01.000 --> 00:00:02.000 align:start position:0%\n你好\n\n' +
+    '00:00:03.500 --> 00:00:04.500\n世界\n';
+  const segments = U.parseVtt(vtt);
+  assert.equal(segments.length, 2);
+  assert.deepEqual(segments[0], { from: 1, to: 2, content: '你好' });
+  assert.equal(segments[1].from, 3.5);
+  assert.equal(segments[1].content, '世界');
+});
+
+test('parses Bilibili JSON subtitles and rejects unusable files', () => {
+  const json = JSON.stringify({
+    body: [
+      { from: 2, to: 3, content: '第二条' },
+      { from: 1, to: 1.5, content: '第一条' },
+    ],
+  });
+  const segments = U.parseSubtitleFile(json, 'subtitle.json');
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].content, '第一条');
+  assert.equal(segments[1].content, '第二条');
+
+  assert.throws(() => U.parseSubtitleFile('这是一段没有时间轴文本', 'note.txt'), /时间轴/);
+  assert.throws(() => U.parseSubtitleFile('', 'empty.srt'), /空的/);
+  assert.throws(() => U.parseSubtitleFile('{oops', 'bad.json'), /JSON/);
+});
+
+test('decodes UTF-8 BOM, UTF-16 and GBK subtitle files', () => {
+  const utf8 = U.decodeSubtitleBytes(Buffer.from('\uFEFF你好', 'utf8'));
+  assert.equal(utf8, '你好');
+
+  const utf16 = U.decodeSubtitleBytes(Buffer.from([0xff, 0xfe, 0x60, 0x4f, 0x7d, 0x59]));
+  assert.equal(utf16, '你好');
+
+  // '你好' in GBK, as written by many Chinese subtitle tools.
+  const gbk = U.decodeSubtitleBytes(Buffer.from([0xc4, 0xe3, 0xba, 0xc3]));
+  assert.equal(gbk, '你好');
+});
+
 // --- x/v2/subtitle/web/view fallback ---------------------------------------
 
 function encodeVarint(value) {

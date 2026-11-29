@@ -101,6 +101,148 @@
     return out;
   }
 
+  // ---------------------------------------------------------------------------
+  // Imported subtitle files (SRT / WebVTT / Bilibili JSON)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Decode an uploaded subtitle file. BOMs win, then strict UTF-8, then GB18030
+   * (Chinese subtitle tools still emit GBK), then a lossy UTF-8 pass.
+   */
+  function decodeSubtitleBytes(input) {
+    if (input == null) return '';
+    if (typeof input === 'string') return input.replace(/^\uFEFF/, '');
+    let bytes;
+    if (typeof Uint8Array === 'function' && input instanceof Uint8Array) bytes = input;
+    else if (typeof ArrayBuffer === 'function' && input instanceof ArrayBuffer) bytes = new Uint8Array(input);
+    else if (typeof input.byteLength === 'number') bytes = new Uint8Array(input);
+    else return String(input);
+
+    const tryDecode = (encoding, start, fatal) => {
+      if (typeof TextDecoder !== 'function') return null;
+      try {
+        return new TextDecoder(encoding, { fatal: Boolean(fatal) }).decode(bytes.subarray(start));
+      } catch (_) {
+        return null;
+      }
+    };
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return (tryDecode('utf-16le', 2, false) || '').replace(/^\uFEFF/, '');
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return (tryDecode('utf-16be', 2, false) || '').replace(/^\uFEFF/, '');
+    }
+    const start =
+      bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+    const utf8 = tryDecode('utf-8', start, true);
+    if (utf8 != null) return utf8;
+    const gb = tryDecode('gb18030', 0, false);
+    if (gb != null) return gb;
+    return tryDecode('utf-8', start, false) || '';
+  }
+
+  /** "01:02:03,456" / "1:02:03.4" / "02:03,456" -> seconds (NaN when invalid). */
+  function parseSubtitleClock(raw) {
+    const text = String(raw == null ? '' : raw).trim();
+    const parts = text.split(':');
+    if (parts.length < 2 || parts.length > 3) return NaN;
+    const secondsPart = parts.pop();
+    const minutesPart = parts.pop();
+    const hoursPart = parts.length ? parts.pop() : '0';
+    if (!/^\d{1,3}$/.test(hoursPart) || !/^\d{1,2}$/.test(minutesPart)) return NaN;
+    const match = secondsPart.match(/^(\d{1,2})(?:[.,](\d{1,3}))?$/);
+    if (!match) return NaN;
+    const fraction = match[2] ? Number(`0.${match[2].padEnd(3, '0')}`) : 0;
+    return Number(hoursPart) * 3600 + Number(minutesPart) * 60 + Number(match[1]) + fraction;
+  }
+
+  const SUBTITLE_TIMING =
+    /(\d{1,3}:\d{1,2}(?::\d{1,2})?[.,]\d{1,3})\s*-->\s*(\d{1,3}:\d{1,2}(?::\d{1,2})?[.,]\d{1,3})/;
+
+  /**
+   * Scan SRT/WebVTT cues line by line. Indices, WEBVTT/NOTE headers and cue
+   * settings are ignored; a blank line ends the current cue, and a timing line
+   * always starts a new one (some tools omit the blank separator).
+   */
+  function parseSubtitleCues(text) {
+    const lines = String(text == null ? '' : text)
+      .replace(/^\uFEFF/, '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n');
+    const cues = [];
+    let current = null;
+    const flush = () => {
+      if (!current) return;
+      const content = current.lines.join('\n').trim();
+      if (content) {
+        cues.push({
+          from: Math.max(0, current.from),
+          to: Number.isFinite(current.to) && current.to > current.from ? current.to : current.from + 0.8,
+          content,
+        });
+      }
+      current = null;
+    };
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      const timing = line.match(SUBTITLE_TIMING);
+      if (timing) {
+        flush();
+        current = { from: parseSubtitleClock(timing[1]), to: parseSubtitleClock(timing[2]), lines: [] };
+        continue;
+      }
+      if (!current) continue;
+      if (!line.trim()) {
+        flush();
+        continue;
+      }
+      // Some tools omit the blank line between cues. A bare number directly
+      // above a timing line is the next cue's index, not spoken text.
+      if (/^\d{1,6}$/.test(line.trim()) && SUBTITLE_TIMING.test(lines[index + 1] || '')) {
+        flush();
+        continue;
+      }
+      current.lines.push(line);
+    }
+    flush();
+    return cues;
+  }
+
+  function parseSrt(text) {
+    return normalizeSegments(parseSubtitleCues(text));
+  }
+
+  function parseVtt(text) {
+    return normalizeSegments(parseSubtitleCues(text));
+  }
+
+  /**
+   * Parse one uploaded subtitle file. The format is taken from the extension when
+   * it is known, otherwise the content decides (JSON vs cues).
+   */
+  function parseSubtitleFile(text, filename) {
+    const raw = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+    if (!raw.trim()) throw new Error('字幕文件是空的');
+    const name = String(filename || '').toLowerCase();
+    const looksJson = /^[\[{]/.test(raw.trim());
+    if (name.endsWith('.json') || looksJson) {
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch (_) {
+        throw new Error('JSON 字幕解析失败，请确认文件格式');
+      }
+      const segments = normalizeSegments(payload);
+      if (!segments.length) throw new Error('JSON 字幕里没有可用的字幕内容');
+      return segments;
+    }
+    const segments = normalizeSegments(parseSubtitleCues(raw));
+    if (!segments.length) {
+      throw new Error('没有解析到带时间轴的字幕，请确认是 SRT / VTT 文件');
+    }
+    return segments;
+  }
+
   function segmentsToSrt(segments) {
     if (!Array.isArray(segments) || !segments.length) return '';
     const blocks = [];
@@ -933,6 +1075,12 @@
     cleanSubtitleText,
     normalizeSegments,
     dedupeAdjacent,
+    decodeSubtitleBytes,
+    parseSubtitleClock,
+    parseSubtitleCues,
+    parseSrt,
+    parseVtt,
+    parseSubtitleFile,
     segmentsToSrt,
     segmentsToTxt,
     parseBilibiliRoute,

@@ -28,6 +28,8 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>',
     download:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="M8 10.5l4 4 4-4"/><path d="M4 16.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></svg>',
+    upload:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M8 8l4-4 4 4"/><path d="M4 16.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></svg>',
     copy:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     file:
@@ -104,8 +106,11 @@
                 <option>正在获取字幕…</option>
               </select>
             </div>
+            <button class="bsai-btn icon-only" type="button" data-act="import-subtitle" title="导入本地字幕文件（SRT / VTT / JSON）" aria-label="导入本地字幕文件">${icon('upload')}</button>
             <button class="bsai-btn icon-only" type="button" data-act="reload" title="重新获取视频和字幕" aria-label="重新获取视频和字幕">${icon('refresh')}</button>
           </div>
+
+          <input class="bsai-file-input" data-el="importInput" type="file" accept=".srt,.vtt,.json,text/plain,application/json" hidden />
 
           <div class="bsai-search-row">
             <div class="bsai-search-wrap">
@@ -219,6 +224,7 @@
     video: null,
     tracks: [],
     trackMap: new Map(),
+    imports: new Map(),
     selectedTrackKey: '',
     preferredLan: '',
     segments: [],
@@ -342,6 +348,14 @@
       resetSummary();
       loadSubtitle(track);
     });
+    if (refs.importInput) {
+      refs.importInput.addEventListener('change', () => {
+        const file = refs.importInput.files && refs.importInput.files[0];
+        // Reset first so choosing the same file again still fires a change event.
+        refs.importInput.value = '';
+        if (file) onImportFile(file);
+      });
+    }
     state.shadow.addEventListener('click', (event) => {
       const emptyAction = event.target.closest('[data-empty-act]');
       if (emptyAction) {
@@ -393,6 +407,9 @@
         break;
       case 'reload':
         loadVideo();
+        break;
+      case 'import-subtitle':
+        triggerImport();
         break;
       case 'summarize':
         generateSummary();
@@ -546,6 +563,7 @@
     else if (action === 'settings') openOptions();
     else if (action === 'generate') generateSummary();
     else if (action === 'copy-prompt') copyPrompt();
+    else if (action === 'import-subtitle') triggerImport();
     else if (action === 'clear-search') {
       state.search = '';
       if (state.refs.search) state.refs.search.value = '';
@@ -1055,6 +1073,14 @@
         }
       }
 
+      // A local file imported for this exact video is a valid subtitle source on
+      // its own, so it survives "重新获取视频和字幕" and even a video with none.
+      const importedEntry = state.imports.get(state.routeKey);
+      if (importedEntry) {
+        state.tracks = state.tracks.filter((track) => !track.imported);
+        state.tracks.unshift(importedEntry.track);
+      }
+
       if (!state.tracks.length) {
         setSubLoading(false);
         renderTrackSelect();
@@ -1070,7 +1096,10 @@
               icon: 'subtitles',
               title: '历史记录里没有字幕快照',
               desc: '这次历史只保存了总结正文。可以直接在「AI 总结」里查看已恢复的总结，或重试获取在线字幕。',
-              actions: [{ label: '重试', act: 'retry', icon: 'refresh', primary: true }],
+              actions: [
+                { label: '重试', act: 'retry', icon: 'refresh', primary: true },
+                { label: '导入字幕文件', act: 'import-subtitle', icon: 'upload' },
+              ],
             });
           }
           return;
@@ -1081,7 +1110,9 @@
         showSubtitleEmpty({
           icon: 'subtitles',
           title: response.needLogin ? '需要登录 B站才能获取字幕' : '没有找到可用字幕',
-          desc: reason,
+          desc: response.needLogin
+            ? reason
+            : `${reason}\n如果视频本身有字幕文件（SRT / VTT），也可以直接导入本地文件来生成总结。`,
           actions: response.needLogin
             ? [
                 {
@@ -1090,9 +1121,11 @@
                   icon: 'login',
                   primary: true,
                 },
+                { label: '导入字幕文件', act: 'import-subtitle', icon: 'upload' },
                 { label: '重试', act: 'retry', icon: 'refresh' },
               ]
             : [
+                { label: '导入字幕文件', act: 'import-subtitle', icon: 'upload', primary: true },
                 { label: '重试', act: 'retry', icon: 'refresh' },
                 { label: '检查设置', act: 'settings', icon: 'settings' },
               ],
@@ -1108,6 +1141,7 @@
 
       const preferred =
         state.tracks.find((track) => track.lan === state.preferredLan) ||
+        (importedEntry ? importedEntry.track : null) ||
         U.pickBestTrack(state.tracks, navigator.language);
       state.selectedTrackKey = preferred ? preferred.id || `${preferred.lan}|${preferred.url}` : '';
       renderTrackSelect();
@@ -1115,8 +1149,9 @@
       if (preferred) await loadSubtitle(preferred, token);
       if (token !== state.loadToken) return;
       // Fresh subtitles are loaded; the saved summary (if any) belongs back on
-      // screen so a refresh does not look like the work was lost.
-      if (!state.summary) await restoreFromHistory();
+      // screen so a refresh does not look like the work was lost. An imported
+      // file is a deliberate replacement, so it starts with a clean summary.
+      if (!state.summary && !importedEntry) await restoreFromHistory();
       if (response.warnings && response.warnings.length) {
         setStatus(state.refs.subStatus, response.warnings[0], 'warn');
       }
@@ -1134,6 +1169,7 @@
         desc: error.message || '未知错误',
         actions: [
           { label: '重试', act: 'retry', icon: 'refresh', primary: true },
+          { label: '导入字幕文件', act: 'import-subtitle', icon: 'upload' },
           { label: '检查设置', act: 'settings', icon: 'settings' },
         ],
       });
@@ -1152,6 +1188,27 @@
   }
 
   async function loadSubtitle(track, loadToken) {
+    if (track && track.imported) {
+      const entry = state.imports.get(state.routeKey);
+      if (!entry) return;
+      state.trackToken += 1;
+      state.segments = entry.segments;
+      state.loaded = true;
+      state.trackLoading = false;
+      setSubLoading(false);
+      hideEmpty(state.refs.subEmpty);
+      renderSegments();
+      updateSubtitleButtons();
+      updateAiCopy();
+      updateAiButtons();
+      setStatus(
+        state.refs.subStatus,
+        `已导入字幕：${entry.track.author || '本地文件'}（${entry.segments.length} 条）`,
+        'success',
+      );
+      if (state.activeTab === 'ai') renderAiEmpty();
+      return;
+    }
     if (!track || !track.url) return;
     const token = ++state.trackToken;
     const currentLoadToken = loadToken == null ? state.loadToken : loadToken;
@@ -1219,6 +1276,7 @@
         desc: error.message || '未知错误',
         actions: [
           { label: '重试', act: 'retry', icon: 'refresh', primary: true },
+          { label: '导入字幕文件', act: 'import-subtitle', icon: 'upload' },
           { label: '重新获取视频', act: 'retry-load', icon: 'refresh' },
         ],
       });
@@ -1235,6 +1293,84 @@
           'warn',
         );
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Imported subtitle files
+  // ---------------------------------------------------------------------------
+
+  const IMPORTED_TRACK_ID = 'imported';
+  const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+
+  function triggerImport() {
+    if (!state.refs.importInput) return;
+    state.refs.importInput.click();
+  }
+
+  /**
+   * Make an uploaded file the active subtitle for the current video. The parse
+   * result is kept per route key, so switching to another part/video and back
+   * keeps the import without leaking it to a different video.
+   */
+  function applyImportedSubtitle(fileName, segments) {
+    const name = String(fileName || '导入字幕').trim() || '导入字幕';
+    const label = name.length > 48 ? `${name.slice(0, 45)}…` : name;
+    const track = {
+      id: IMPORTED_TRACK_ID,
+      lan: IMPORTED_TRACK_ID,
+      lanDoc: '导入字幕',
+      author: label,
+      isAi: false,
+      available: true,
+      imported: true,
+      url: '',
+    };
+    abortSummary(true);
+    resetSummary();
+    state.trackToken += 1;
+    state.imports.delete(state.routeKey);
+    state.imports.set(state.routeKey, { track, segments });
+    while (state.imports.size > 6) {
+      const oldest = state.imports.keys().next().value;
+      state.imports.delete(oldest);
+    }
+    state.tracks = state.tracks.filter((item) => !item.imported);
+    state.tracks.unshift(track);
+    state.selectedTrackKey = IMPORTED_TRACK_ID;
+    state.preferredLan = IMPORTED_TRACK_ID;
+    state.segments = segments;
+    state.search = '';
+    if (state.refs.search) state.refs.search.value = '';
+    state.loaded = true;
+    state.trackLoading = false;
+    setSubLoading(false);
+    hideEmpty(state.refs.subEmpty);
+    renderTrackSelect();
+    renderSegments();
+    updateSubtitleButtons();
+    updateAiCopy();
+    updateAiButtons();
+    if (state.activeTab === 'ai') renderAiEmpty();
+    setStatus(state.refs.subStatus, `已导入字幕：${label}（${segments.length} 条）`, 'success');
+  }
+
+  async function onImportFile(file) {
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      showToast('字幕文件太大（上限 20 MB）', 'error');
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const text = U.decodeSubtitleBytes(buffer);
+      const segments = U.parseSubtitleFile(text, file.name);
+      applyImportedSubtitle(file.name, segments);
+      showToast(`已导入 ${segments.length} 条字幕`);
+    } catch (error) {
+      const message = error && error.message ? error.message : '导入字幕失败';
+      setStatus(state.refs.subStatus, message, 'error');
+      showToast(message, 'error', 4200);
     }
   }
 
