@@ -26,6 +26,8 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
     search:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>',
+    locate:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.6v4M12 17.4v4M2.6 12h4M17.4 12h4"/></svg>',
     download:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="M8 10.5l4 4 4-4"/><path d="M4 16.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></svg>',
     upload:
@@ -121,6 +123,7 @@
           </div>
 
           <div class="bsai-export-row">
+            <button class="bsai-btn icon-only" type="button" data-act="locate-subtitle" title="定位到当前播放位置" aria-label="定位到当前播放位置">${icon('locate')}</button>
             <button class="bsai-btn" type="button" data-export="srt" disabled>${icon('download')}SRT</button>
             <button class="bsai-btn" type="button" data-export="txt" disabled>${icon('file')}TXT</button>
             <button class="bsai-btn icon-only" type="button" data-copy="sub" disabled title="复制字幕文本" aria-label="复制字幕文本">${icon('copy')}</button>
@@ -230,6 +233,8 @@
     segments: [],
     search: '',
     searchTimer: null,
+    locateTimer: null,
+    locateScrollFrame: 0,
     summary: '',
     summaryGeneratedAt: null,
     summaryStats: null,
@@ -356,6 +361,11 @@
         if (file) onImportFile(file);
       });
     }
+    if (refs.subList) {
+      // Let a manual wheel/touch take over while the locate animation runs.
+      refs.subList.addEventListener('wheel', cancelListScroll, { passive: true });
+      refs.subList.addEventListener('touchstart', cancelListScroll, { passive: true });
+    }
     state.shadow.addEventListener('click', (event) => {
       const emptyAction = event.target.closest('[data-empty-act]');
       if (emptyAction) {
@@ -410,6 +420,9 @@
         break;
       case 'import-subtitle':
         triggerImport();
+        break;
+      case 'locate-subtitle':
+        locateCurrentSubtitle();
         break;
       case 'summarize':
         generateSummary();
@@ -470,6 +483,15 @@
       updateAiButtons();
     }
     if (tab === 'history') refreshHistory();
+    if (tab === 'sub' && state.open) {
+      // Land on the line being spoken right now. Wait a frame so the freshly
+      // shown list has a layout to scroll within.
+      requestAnimationFrame(() => {
+        if (state.open && state.activeTab === 'sub') {
+          locateCurrentSubtitle({ silent: true, clearSearch: false });
+        }
+      });
+    }
   }
 
   async function openOptions() {
@@ -790,6 +812,7 @@
   }
 
   function clearVideoData() {
+    cancelListScroll();
     state.video = null;
     state.tracks = [];
     state.trackMap = new Map();
@@ -861,22 +884,26 @@
 
   function renderSegments() {
     if (!state.refs.subList) return;
+    cancelListScroll();
     const list = state.refs.subList;
     const count = state.refs.count;
     const query = state.search.trim();
     const queryLower = query.toLowerCase();
-    const filtered = query
-      ? state.segments.filter((segment) => segment.content.toLowerCase().includes(queryLower))
-      : state.segments;
+    const rows = [];
+    for (let index = 0; index < state.segments.length; index += 1) {
+      const segment = state.segments[index];
+      if (query && !segment.content.toLowerCase().includes(queryLower)) continue;
+      rows.push({ segment, index });
+    }
     count.textContent = query
-      ? `${filtered.length}/${state.segments.length} 条`
+      ? `${rows.length}/${state.segments.length} 条`
       : `${state.segments.length} 条`;
     list.replaceChildren();
     if (!state.segments.length) {
       list.hidden = true;
       return;
     }
-    if (!filtered.length) {
+    if (!rows.length) {
       list.hidden = true;
       setEmpty(state.refs.subEmpty, {
         icon: 'search',
@@ -889,11 +916,12 @@
     hideEmpty(state.refs.subEmpty);
     list.hidden = false;
     const fragment = document.createDocumentFragment();
-    for (const segment of filtered) {
+    for (const { segment, index } of rows) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'bsai-sub-row';
       row.dataset.time = String(segment.from);
+      row.dataset.index = String(index);
       row.title = `跳转到 ${U.formatClock(segment.from)}`;
       const time = document.createElement('span');
       time.className = 'bsai-sub-time';
@@ -907,6 +935,157 @@
     }
     list.appendChild(fragment);
     list.scrollTop = 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Locate the subtitle row that matches the current playback position
+  // ---------------------------------------------------------------------------
+
+  function collectPlaybackVideos() {
+    const videos = Array.from(document.querySelectorAll('video'));
+    // Some Bilibili players mount the <video> inside an open shadow root.
+    const hosts = document.querySelectorAll(
+      'bwp-video, .bpx-player-container, #bilibili-player, #playerWrap',
+    );
+    for (const host of hosts) {
+      const root = host.shadowRoot;
+      if (!root) continue;
+      for (const video of root.querySelectorAll('video')) videos.push(video);
+    }
+    return Array.from(new Set(videos)).filter((video) => video && video.isConnected);
+  }
+
+  /** Best guess at the video the page is showing, plus its current time. */
+  function playbackInfo() {
+    const candidates = collectPlaybackVideos();
+    if (!candidates.length) return null;
+    let best = null;
+    for (const video of candidates) {
+      const rect = video.getBoundingClientRect();
+      const visible =
+        rect.width >= 160 &&
+        rect.height >= 90 &&
+        rect.bottom > 0 &&
+        rect.right > 0 &&
+        rect.top < window.innerHeight &&
+        rect.left < window.innerWidth;
+      const inPlayer = Boolean(
+        video.closest('#bilibili-player, .bpx-player-container, #playerWrap, .bpx-player-video-area'),
+      );
+      const duration = Number(video.duration) || 0;
+      const score =
+        (inPlayer ? 100 : 0) +
+        (visible ? 40 : 0) +
+        (video.paused ? 0 : 10) +
+        Math.min(20, duration / 60) +
+        (rect.width * rect.height) / 100000;
+      if (!best || score > best.score) best = { video, score };
+    }
+    if (!best) return null;
+    const time = Number(best.video.currentTime);
+    if (!Number.isFinite(time)) return null;
+    return { time, duration: Number(best.video.duration) || 0 };
+  }
+
+  function subtitleRowAt(index) {
+    if (!state.refs.subList || index < 0) return null;
+    return state.refs.subList.querySelector(`.bsai-sub-row[data-index="${index}"]`);
+  }
+
+  function cancelListScroll() {
+    if (state.locateScrollFrame) {
+      cancelAnimationFrame(state.locateScrollFrame);
+      state.locateScrollFrame = 0;
+    }
+  }
+
+  /**
+   * Scroll the list over a fixed duration. The native smooth-scroll duration
+   * grows with the distance, which feels endless on a 3000-line transcript.
+   */
+  function animateListScroll(list, targetTop, duration) {
+    cancelListScroll();
+    const maxTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    const endTop = Math.min(Math.max(targetTop, 0), maxTop);
+    const startTop = list.scrollTop;
+    const distance = endTop - startTop;
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!distance || prefersReduced || duration <= 0) {
+      list.scrollTop = endTop;
+      return;
+    }
+    const startedAt = performance.now();
+    const step = (now) => {
+      const progress = Math.min(1, (now - startedAt) / duration);
+      // easeOutCubic: fast start, gentle stop, all inside the fixed window.
+      const eased = 1 - (1 - progress) ** 3;
+      list.scrollTop = startTop + distance * eased;
+      state.locateScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+    };
+    state.locateScrollFrame = requestAnimationFrame(step);
+  }
+
+  function scrollRowIntoList(row) {
+    const list = state.refs.subList;
+    if (!list) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (!listRect.height) return;
+    const top =
+      list.scrollTop + (rowRect.top - listRect.top) - (listRect.height - rowRect.height) / 2;
+    animateListScroll(list, top, 500);
+  }
+
+  function highlightLocatedRow(row) {
+    row.classList.remove('is-located');
+    // Force a reflow so locating the same row twice restarts the animation.
+    void row.offsetWidth;
+    row.classList.add('is-located');
+    clearTimeout(state.locateTimer);
+    state.locateTimer = setTimeout(() => {
+      row.classList.remove('is-located');
+    }, 2200);
+  }
+
+  /**
+   * Scroll the subtitle list to the line that is playing right now. This is a
+   * one-shot action (tab switch or the locate button), not continuous tracking.
+   */
+  function locateCurrentSubtitle(options) {
+    const opts = Object.assign({ silent: false }, options || {});
+    if (!state.segments.length) {
+      if (!opts.silent) showToast('当前没有字幕', 'warn');
+      return false;
+    }
+    const playback = playbackInfo();
+    if (!playback) {
+      if (!opts.silent) showToast('没有找到正在播放的视频', 'warn');
+      return false;
+    }
+    const index = U.findSegmentIndex(state.segments, playback.time);
+    if (index < 0) {
+      if (!opts.silent) showToast('当前播放位置还没有字幕', 'warn');
+      return false;
+    }
+    let row = subtitleRowAt(index);
+    // A search filter can hide that row; clear it so a manual locate lands.
+    // A silent tab-switch must not throw away the user's filter, though.
+    if (!row && state.search && opts.clearSearch !== false) {
+      state.search = '';
+      if (state.refs.search) state.refs.search.value = '';
+      renderSegments();
+      row = subtitleRowAt(index);
+    }
+    if (!row) {
+      if (!opts.silent) showToast('没有找到对应的字幕行', 'warn');
+      return false;
+    }
+    scrollRowIntoList(row);
+    highlightLocatedRow(row);
+    if (!opts.silent) showToast(`已定位到 ${U.formatClock(playback.time)} 的字幕`);
+    return true;
   }
 
   function appendHighlighted(parent, text, query) {

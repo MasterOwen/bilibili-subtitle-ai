@@ -593,7 +593,9 @@ textarea {
 }
 
 .bsai-export-row .bsai-btn.icon-only {
-  flex: 0 0 32px;
+  flex: 0 0 30px;
+  width: 30px;
+  padding: 0;
 }
 
 .bsai-status {
@@ -707,6 +709,24 @@ textarea {
 .bsai-sub-text {
   min-width: 0;
   word-break: break-word;
+}
+
+.bsai-sub-row.is-located {
+  border-radius: 5px;
+  animation: bsai-locate-pulse 2.2s ease-out;
+}
+
+@keyframes bsai-locate-pulse {
+  0% {
+    background: rgba(251, 114, 153, 0.3);
+    color: #fff;
+  }
+  55% {
+    background: rgba(251, 114, 153, 0.14);
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 .bsai-sub-match {

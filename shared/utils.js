@@ -101,6 +101,31 @@
     return out;
   }
 
+  /**
+   * Index of the subtitle segment covering `time`, or of the last segment that
+   * started at/before it, so a locate during a pause between cues lands on the
+   * line that was just spoken. Returns -1 before the first cue.
+   */
+  function findSegmentIndex(segments, time) {
+    const list = Array.isArray(segments) ? segments : [];
+    const at = Number(time);
+    if (!list.length || !Number.isFinite(at)) return -1;
+    let low = 0;
+    let high = list.length - 1;
+    let candidate = -1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const from = Number(list[mid] && list[mid].from) || 0;
+      if (from <= at) {
+        candidate = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return candidate;
+  }
+
   // ---------------------------------------------------------------------------
   // Imported subtitle files (SRT / WebVTT / Bilibili JSON)
   // ---------------------------------------------------------------------------
@@ -1075,6 +1100,7 @@
     cleanSubtitleText,
     normalizeSegments,
     dedupeAdjacent,
+    findSegmentIndex,
     decodeSubtitleBytes,
     parseSubtitleClock,
     parseSubtitleCues,

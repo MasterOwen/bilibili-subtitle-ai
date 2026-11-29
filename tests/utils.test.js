@@ -201,6 +201,24 @@ test('sanitizes filenames for Windows downloads', () => {
   assert.ok(U.sanitizeFilename('x'.repeat(200)).length <= 90);
 });
 
+test('finds the subtitle index for a playback time', () => {
+  const segments = [
+    { from: 0, to: 2, content: 'a' },
+    { from: 2.5, to: 4, content: 'b' },
+    { from: 10, to: 12, content: 'c' },
+  ];
+  assert.equal(U.findSegmentIndex(segments, 0), 0);
+  assert.equal(U.findSegmentIndex(segments, 1.9), 0);
+  assert.equal(U.findSegmentIndex(segments, 3), 1);
+  // Between cues: land on the line that just finished.
+  assert.equal(U.findSegmentIndex(segments, 5), 1);
+  assert.equal(U.findSegmentIndex(segments, 10.5), 2);
+  assert.equal(U.findSegmentIndex(segments, 99), 2);
+  assert.equal(U.findSegmentIndex(segments, -1), -1);
+  assert.equal(U.findSegmentIndex([], 3), -1);
+  assert.equal(U.findSegmentIndex(segments, Number.NaN), -1);
+});
+
 // --- imported subtitle files -----------------------------------------------
 
 test('parses SRT files with BOM, CRLF, tags and multi-line cues', () => {
