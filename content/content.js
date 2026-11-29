@@ -235,6 +235,11 @@
     searchTimer: null,
     locateTimer: null,
     locateScrollFrame: 0,
+    follow: true,
+    followTimer: null,
+    followIndex: -1,
+    followRow: null,
+    followHintShown: false,
     summary: '',
     summaryGeneratedAt: null,
     summaryStats: null,
@@ -362,9 +367,14 @@
       });
     }
     if (refs.subList) {
-      // Let a manual wheel/touch take over while the locate animation runs.
-      refs.subList.addEventListener('wheel', cancelListScroll, { passive: true });
-      refs.subList.addEventListener('touchstart', cancelListScroll, { passive: true });
+      // Manual scrolling pauses the auto-follow; the locate button resumes it.
+      refs.subList.addEventListener('wheel', pauseFollowForManualScroll, { passive: true });
+      refs.subList.addEventListener('touchstart', pauseFollowForManualScroll, { passive: true });
+      refs.subList.addEventListener('pointerdown', (event) => {
+        // Dragging the scrollbar or clicking empty space means "let me read";
+        // clicking a row seeks and should keep following.
+        if (!event.target.closest('.bsai-sub-row')) pauseFollowForManualScroll();
+      });
     }
     state.shadow.addEventListener('click', (event) => {
       const emptyAction = event.target.closest('[data-empty-act]');
@@ -456,6 +466,7 @@
       if (state.loaded && !state.summary) restoreFromHistory();
       refreshHistory();
     }
+    updateFollowTimer();
   }
 
   function openPanel() {
@@ -484,14 +495,16 @@
     }
     if (tab === 'history') refreshHistory();
     if (tab === 'sub' && state.open) {
-      // Land on the line being spoken right now. Wait a frame so the freshly
-      // shown list has a layout to scroll within.
+      // Coming back to the subtitle tab resumes following and lands on the
+      // line being spoken right now. Wait a frame so the list has a layout.
+      resumeFollow();
       requestAnimationFrame(() => {
         if (state.open && state.activeTab === 'sub') {
           locateCurrentSubtitle({ silent: true, clearSearch: false });
         }
       });
     }
+    updateFollowTimer();
   }
 
   async function openOptions() {
@@ -813,6 +826,14 @@
 
   function clearVideoData() {
     cancelListScroll();
+    if (state.followTimer) {
+      clearInterval(state.followTimer);
+      state.followTimer = null;
+    }
+    state.follow = true;
+    state.followIndex = -1;
+    state.followRow = null;
+    state.followHintShown = false;
     state.video = null;
     state.tracks = [];
     state.trackMap = new Map();
@@ -885,6 +906,10 @@
   function renderSegments() {
     if (!state.refs.subList) return;
     cancelListScroll();
+    // The rows are rebuilt below, so forget the old follow anchor.
+    state.followRow = null;
+    state.followIndex = -1;
+    updateFollowTimer();
     const list = state.refs.subList;
     const count = state.refs.count;
     const query = state.search.trim();
@@ -1027,7 +1052,7 @@
     state.locateScrollFrame = requestAnimationFrame(step);
   }
 
-  function scrollRowIntoList(row) {
+  function scrollRowIntoList(row, duration) {
     const list = state.refs.subList;
     if (!list) return;
     const listRect = list.getBoundingClientRect();
@@ -1035,7 +1060,7 @@
     if (!listRect.height) return;
     const top =
       list.scrollTop + (rowRect.top - listRect.top) - (listRect.height - rowRect.height) / 2;
-    animateListScroll(list, top, 500);
+    animateListScroll(list, top, duration || 500);
   }
 
   function clearLocatedRows() {
@@ -1061,6 +1086,74 @@
    * Scroll the subtitle list to the line that is playing right now. This is a
    * one-shot action (tab switch or the locate button), not continuous tracking.
    */
+  /**
+   * Follow the playback position automatically while the subtitle tab is
+   * visible. It pauses when the user scrolls by hand or filters the list, and
+   * the locate button resumes it.
+   */
+  function followActive() {
+    return Boolean(
+      state.open &&
+        state.activeTab === 'sub' &&
+        state.follow &&
+        !state.search &&
+        state.segments.length,
+    );
+  }
+
+  function updateFollowTimer() {
+    if (!followActive()) {
+      if (state.followTimer) {
+        clearInterval(state.followTimer);
+        state.followTimer = null;
+      }
+      return;
+    }
+    if (!state.followTimer) state.followTimer = setInterval(followTick, 300);
+  }
+
+  function markCurrentRow(row) {
+    if (state.followRow && state.followRow !== row) {
+      state.followRow.classList.remove('is-current');
+    }
+    state.followRow = row;
+    row.classList.add('is-current');
+  }
+
+  function followTick() {
+    if (!followActive()) {
+      updateFollowTimer();
+      return;
+    }
+    if (document.hidden) return;
+    const playback = playbackInfo();
+    if (!playback) return;
+    const index = U.findSegmentIndex(state.segments, playback.time);
+    if (index < 0 || index === state.followIndex) return;
+    const row = subtitleRowAt(index);
+    if (!row) return;
+    state.followIndex = index;
+    markCurrentRow(row);
+    scrollRowIntoList(row, 320);
+  }
+
+  function pauseFollowForManualScroll() {
+    cancelListScroll();
+    if (!state.follow) return;
+    state.follow = false;
+    updateFollowTimer();
+    if (!state.followHintShown) {
+      state.followHintShown = true;
+      showToast('已暂停字幕跟随，点击定位按钮继续');
+    }
+  }
+
+  function resumeFollow() {
+    state.follow = true;
+    state.followHintShown = false;
+    updateFollowTimer();
+  }
+
   function locateCurrentSubtitle(options) {
     const opts = Object.assign({ silent: false }, options || {});
     if (!state.segments.length) {
@@ -1090,7 +1183,10 @@
       if (!opts.silent) showToast('没有找到对应的字幕行', 'warn');
       return false;
     }
-    scrollRowIntoList(row);
+    resumeFollow();
+    state.followIndex = index;
+    markCurrentRow(row);
+    scrollRowIntoList(row, 500);
     highlightLocatedRow(row);
     if (!opts.silent) showToast(`已定位到 ${U.formatClock(playback.time)} 的字幕`);
     return true;
@@ -2795,6 +2891,13 @@
     state.trackToken += 1;
     if (state.searchTimer) clearTimeout(state.searchTimer);
     if (state.toastTimer) clearTimeout(state.toastTimer);
+    if (state.followTimer) {
+      clearInterval(state.followTimer);
+      state.followTimer = null;
+    }
+    state.follow = true;
+    state.followIndex = -1;
+    state.followRow = null;
     for (const pending of state.bridgePending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error('页面已切换'));

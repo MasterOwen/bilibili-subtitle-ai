@@ -711,6 +711,16 @@ textarea {
   word-break: break-word;
 }
 
+.bsai-sub-row.is-current {
+  border-radius: 5px;
+  background: rgba(251, 114, 153, 0.09);
+  color: #fff;
+}
+
+.bsai-sub-row.is-current .bsai-sub-time {
+  color: #f7a9c1;
+}
+
 .bsai-sub-row.is-located {
   border-radius: 5px;
   animation: bsai-locate-pulse 2.2s ease-out;
