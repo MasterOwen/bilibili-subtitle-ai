@@ -1038,8 +1038,16 @@
     animateListScroll(list, top, 500);
   }
 
+  function clearLocatedRows() {
+    if (!state.refs.subList) return;
+    const rows = state.refs.subList.querySelectorAll('.bsai-sub-row.is-located');
+    for (const row of rows) row.classList.remove('is-located');
+  }
+
   function highlightLocatedRow(row) {
-    row.classList.remove('is-located');
+    // Repeated tab switches used to leave the previous row highlighted, so
+    // several rows pulsed at once. Only the newest locate may stay marked.
+    clearLocatedRows();
     // Force a reflow so locating the same row twice restarts the animation.
     void row.offsetWidth;
     row.classList.add('is-located');
