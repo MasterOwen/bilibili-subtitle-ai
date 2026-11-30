@@ -23,6 +23,10 @@ test('manifest is MV3 and declares the required entry points', () => {
   assert.ok(manifest.optional_host_permissions.includes('https://*/*'));
 });
 
+test('manifest exposes the project homepage in the browser extension page', () => {
+  assert.equal(manifest.homepage_url, 'https://github.com/MasterOwen/bilibili-subtitle-ai');
+});
+
 test('all manifest-referenced files exist', () => {
   const files = [
     manifest.background.service_worker,
